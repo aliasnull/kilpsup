@@ -14,18 +14,89 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 data class AgentMessage(
-    val role: String, // "user", "assistant", "system"
+    val role: String,
     val text: String,
     val appliedCode: String? = null
 )
 
+data class ConnectionTestResult(
+    val ok: Boolean,
+    val latencyMs: Long,
+    val message: String
+)
+
 class KlipsupAgentClient {
     private val http = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    suspend fun fetchModels(provider: AiProviderConfig): Result<List<String>> = withContext(Dispatchers.IO) {
+        if (provider.apiKey.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Enter API Key first to fetch models."))
+        }
+        runCatching {
+            val base = provider.baseUrl.trimEnd('/')
+            when (provider.protocol) {
+                ProviderProtocol.GEMINI_NATIVE -> {
+                    val url = "$base/models?key=${provider.apiKey.trim()}"
+                    val req = Request.Builder().url(url).get().build()
+                    http.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}: ${body.take(200)}")
+                        val arr = JSONObject(body).optJSONArray("models") ?: JSONArray()
+                        (0 until arr.length()).mapNotNull { i ->
+                            arr.getJSONObject(i).optString("name").removePrefix("models/").takeIf { it.isNotBlank() }
+                        }.distinct().sorted()
+                    }
+                }
+                ProviderProtocol.OPENAI_COMPATIBLE -> {
+                    val cleanBase = base.removeSuffix("/chat/completions")
+                    val url = "$cleanBase/models"
+                    val req = Request.Builder()
+                        .url(url)
+                        .addHeader("Authorization", "Bearer ${provider.apiKey.trim()}")
+                        .get()
+                        .build()
+                    http.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}: ${body.take(200)}")
+                        val arr = JSONObject(body).optJSONArray("data") ?: JSONArray()
+                        (0 until arr.length()).mapNotNull { i ->
+                            arr.getJSONObject(i).optString("id").takeIf { it.isNotBlank() }
+                        }.distinct().sorted()
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun testConnection(provider: AiProviderConfig): ConnectionTestResult = withContext(Dispatchers.IO) {
+        if (provider.apiKey.isBlank()) {
+            return@withContext ConnectionTestResult(false, 0, "API key is empty")
+        }
+        if (provider.modelId.isBlank()) {
+            return@withContext ConnectionTestResult(false, 0, "Model ID is empty")
+        }
+        val start = System.currentTimeMillis()
+        val res = runCatching {
+            when (provider.protocol) {
+                ProviderProtocol.GEMINI_NATIVE -> callGemini(provider, "Reply with OK.", emptyList(), "ping")
+                ProviderProtocol.OPENAI_COMPATIBLE -> callOpenAiCompatible(provider, "Reply with OK.", emptyList(), "ping")
+            }
+        }
+        val elapsed = System.currentTimeMillis() - start
+        res.fold(
+            onSuccess = { reply ->
+                ConnectionTestResult(true, elapsed, "Connected (${elapsed}ms) · ${reply.take(40).replace("\n", " ")}")
+            },
+            onFailure = { err ->
+                ConnectionTestResult(false, elapsed, err.message ?: "Connection failed")
+            }
+        )
+    }
 
     suspend fun sendPrompt(
         provider: AiProviderConfig,
@@ -35,7 +106,7 @@ class KlipsupAgentClient {
     ): Result<AgentMessage> = withContext(Dispatchers.IO) {
         if (provider.apiKey.isBlank()) {
             return@withContext Result.failure(
-                IllegalStateException("API key missing for ${provider.name}. Open Settings → BYOK Providers to add your key.")
+                IllegalStateException("API key missing for ${provider.name}. Open Settings → AI Providers (BYOK) to configure.")
             )
         }
 
@@ -48,7 +119,7 @@ class KlipsupAgentClient {
             ${project.sceneCode}
             ```
             If the user asks to change visuals, animations, shaders, or code, include ONE complete updated ```javascript ... ``` block defining `function render({ gl, canvas, time, width, height, caption, renderDefault })`.
-            Keep responses concise, actionable, and clear.
+            Keep responses concise and clear.
         """.trimIndent()
 
         runCatching {
@@ -94,7 +165,7 @@ class KlipsupAgentClient {
         http.newCall(request).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw IllegalStateException("HTTP ${resp.code}: ${body.take(280)}")
+                throw IllegalStateException("HTTP ${resp.code}: ${body.take(260)}")
             }
             val root = JSONObject(body)
             return root.getJSONArray("choices")
@@ -143,7 +214,7 @@ class KlipsupAgentClient {
         http.newCall(request).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw IllegalStateException("HTTP ${resp.code}: ${body.take(280)}")
+                throw IllegalStateException("HTTP ${resp.code}: ${body.take(260)}")
             }
             val root = JSONObject(body)
             return root.getJSONArray("candidates")

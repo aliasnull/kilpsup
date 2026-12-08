@@ -15,6 +15,7 @@ data class AiProviderConfig(
     val name: String,
     val baseUrl: String,
     val modelId: String,
+    val savedModels: List<String> = listOf(modelId).filter { it.isNotBlank() },
     val apiKey: String = "",
     val protocol: ProviderProtocol = ProviderProtocol.OPENAI_COMPATIBLE,
     val isBuiltIn: Boolean = false
@@ -34,11 +35,21 @@ class ProviderStore(context: Context) {
             val arr = JSONArray(raw)
             (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
+                val modelId = o.optString("modelId", "")
+                val modelsArr = o.optJSONArray("savedModels")
+                val saved = if (modelsArr != null) {
+                    (0 until modelsArr.length()).mapNotNull { idx ->
+                        modelsArr.optString(idx).takeIf { it.isNotBlank() }
+                    }
+                } else {
+                    listOf(modelId).filter { it.isNotBlank() }
+                }
                 AiProviderConfig(
                     id = o.optString("id", UUID.randomUUID().toString()),
                     name = o.optString("name", "Custom Provider"),
                     baseUrl = o.optString("baseUrl", ""),
-                    modelId = o.optString("modelId", ""),
+                    modelId = modelId.ifBlank { saved.firstOrNull().orEmpty() },
+                    savedModels = (saved + modelId).filter { it.isNotBlank() }.distinct(),
                     apiKey = o.optString("apiKey", ""),
                     protocol = runCatching { ProviderProtocol.valueOf(o.getString("protocol")) }
                         .getOrDefault(ProviderProtocol.OPENAI_COMPATIBLE),
@@ -51,12 +62,15 @@ class ProviderStore(context: Context) {
     fun saveProviders(list: List<AiProviderConfig>) {
         val arr = JSONArray()
         list.forEach { p ->
+            val modelsArr = JSONArray()
+            (p.savedModels + p.modelId).filter { it.isNotBlank() }.distinct().forEach { modelsArr.put(it) }
             arr.put(
                 JSONObject().apply {
                     put("id", p.id)
                     put("name", p.name)
                     put("baseUrl", p.baseUrl)
                     put("modelId", p.modelId)
+                    put("savedModels", modelsArr)
                     put("apiKey", p.apiKey)
                     put("protocol", p.protocol.name)
                     put("isBuiltIn", p.isBuiltIn)
@@ -80,6 +94,7 @@ class ProviderStore(context: Context) {
                 name = "Google Gemini",
                 baseUrl = "https://generativelanguage.googleapis.com/v1beta",
                 modelId = "gemini-2.5-flash",
+                savedModels = listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"),
                 protocol = ProviderProtocol.GEMINI_NATIVE,
                 isBuiltIn = true
             ),
@@ -88,6 +103,11 @@ class ProviderStore(context: Context) {
                 name = "OpenRouter (Free & Paid)",
                 baseUrl = "https://openrouter.ai/api/v1",
                 modelId = "google/gemini-2.0-flash-exp:free",
+                savedModels = listOf(
+                    "google/gemini-2.0-flash-exp:free",
+                    "meta-llama/llama-3.3-70b-instruct:free",
+                    "deepseek/deepseek-r1:free"
+                ),
                 protocol = ProviderProtocol.OPENAI_COMPATIBLE,
                 isBuiltIn = true
             ),
@@ -96,6 +116,7 @@ class ProviderStore(context: Context) {
                 name = "Groq (Fast Free Tier)",
                 baseUrl = "https://api.groq.com/openai/v1",
                 modelId = "llama-3.3-70b-versatile",
+                savedModels = listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant"),
                 protocol = ProviderProtocol.OPENAI_COMPATIBLE,
                 isBuiltIn = true
             ),
@@ -104,6 +125,7 @@ class ProviderStore(context: Context) {
                 name = "OpenAI",
                 baseUrl = "https://api.openai.com/v1",
                 modelId = "gpt-4o-mini",
+                savedModels = listOf("gpt-4o-mini", "gpt-4o"),
                 protocol = ProviderProtocol.OPENAI_COMPATIBLE,
                 isBuiltIn = true
             ),
@@ -112,6 +134,7 @@ class ProviderStore(context: Context) {
                 name = "DeepSeek",
                 baseUrl = "https://api.deepseek.com/v1",
                 modelId = "deepseek-chat",
+                savedModels = listOf("deepseek-chat", "deepseek-reasoner"),
                 protocol = ProviderProtocol.OPENAI_COMPATIBLE,
                 isBuiltIn = true
             )

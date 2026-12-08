@@ -32,10 +32,7 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
@@ -62,20 +59,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.aliasnull.klipsup.data.AspectRatioPreset
 import app.aliasnull.klipsup.data.KlipsupProject
 import app.aliasnull.klipsup.ui.theme.KlipsupColors
 
 @Composable
 fun HomeScreen(
     projects: List<KlipsupProject>,
-    activeProviderName: String,
-    onCreateProject: (AspectRatioPreset, String?) -> Unit,
+    activeProviderLabel: String,
+    onCreateProject: (String?) -> Unit,
     onOpenProject: (KlipsupProject) -> Unit,
-    onOpenSettings: () -> Unit,
+    onOpenSettingsHub: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onOpenBrowser: () -> Unit,
     onQuickModuleClick: (String) -> Unit
 ) {
-    var selectedAspect by remember { mutableStateOf(AspectRatioPreset.PORTRAIT_9_16) }
     var promptText by remember { mutableStateOf("") }
     var bottomTab by remember { mutableIntStateOf(0) }
 
@@ -96,10 +93,12 @@ fun HomeScreen(
                     NavigationBarItem(
                         selected = bottomTab == idx,
                         onClick = {
-                            if (idx == 3) onOpenSettings()
-                            else if (idx == 1) onQuickModuleClick("Skills")
-                            else if (idx == 2) onQuickModuleClick("MCP")
-                            else bottomTab = idx
+                            when (idx) {
+                                3 -> onOpenSettingsHub()
+                                1 -> onQuickModuleClick("Skills")
+                                2 -> onQuickModuleClick("MCP")
+                                else -> bottomTab = idx
+                            }
                         },
                         icon = { Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp)) },
                         label = { Text(label, fontSize = 11.sp) },
@@ -122,7 +121,7 @@ fun HomeScreen(
                 .padding(horizontal = 16.dp)
         ) {
             Spacer(modifier = Modifier.height(12.dp))
-            // Top Bar
+            // Top Bar (No duplicate Settings icon — Settings lives cleanly in Bottom Nav)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -152,37 +151,31 @@ fun HomeScreen(
                         letterSpacing = 1.sp
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        color = KlipsupColors.AccentEmeraldDim,
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, KlipsupColors.AccentEmerald.copy(alpha = 0.4f)),
-                        modifier = Modifier.clickable { onQuickModuleClick("MCP") }
+                Surface(
+                    color = KlipsupColors.AccentEmeraldDim,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, KlipsupColors.AccentEmerald.copy(alpha = 0.4f)),
+                    modifier = Modifier.clickable { onQuickModuleClick("MCP") }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(KlipsupColors.AccentEmerald)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("MCP", color = KlipsupColors.AccentEmerald, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = KlipsupColors.TextSecondary)
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(KlipsupColors.AccentEmerald)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("MCP", color = KlipsupColors.AccentEmerald, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Hero New Project Card
+            // Hero New Project Card (Clean — Aspect Ratio decided in Timeline or via Agent)
             Surface(
                 color = KlipsupColors.SurfaceCard,
                 shape = RoundedCornerShape(16.dp),
@@ -193,20 +186,22 @@ fun HomeScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onCreateProject(selectedAspect, null) },
+                            .clickable { onCreateProject(null) },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.Add, contentDescription = null, tint = KlipsupColors.AccentCyan, modifier = Modifier.size(22.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("New Project", color = KlipsupColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                             }
                             Text(
-                                text = "Agent: $activeProviderName",
+                                text = activeProviderLabel,
                                 color = KlipsupColors.TextSecondary,
                                 fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(top = 2.dp)
                             )
                         }
@@ -224,43 +219,13 @@ fun HomeScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Aspect Ratio Pills
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FormatChip(
-                            label = "9:16 Short",
-                            icon = Icons.Default.Smartphone,
-                            selected = selectedAspect == AspectRatioPreset.PORTRAIT_9_16,
-                            onClick = { selectedAspect = AspectRatioPreset.PORTRAIT_9_16 }
-                        )
-                        FormatChip(
-                            label = "16:9 Video",
-                            icon = Icons.Default.Videocam,
-                            selected = selectedAspect == AspectRatioPreset.LANDSCAPE_16_9,
-                            onClick = { selectedAspect = AspectRatioPreset.LANDSCAPE_16_9 }
-                        )
-                        FormatChip(
-                            label = "1:1 Code",
-                            icon = Icons.Default.ViewInAr,
-                            selected = selectedAspect == AspectRatioPreset.SQUARE_1_1,
-                            onClick = { selectedAspect = AspectRatioPreset.SQUARE_1_1 }
-                        )
-                    }
-
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Quick AI Prompt Starter
                     OutlinedTextField(
                         value = promptText,
                         onValueChange = { promptText = it },
                         placeholder = {
-                            Text("Ask Agent to create a video...", color = KlipsupColors.TextMuted, fontSize = 13.sp)
+                            Text("Ask Agent to create a video (e.g. 9:16 3D intro)...", color = KlipsupColors.TextMuted, fontSize = 12.sp)
                         },
                         singleLine = true,
                         leadingIcon = {
@@ -271,7 +236,7 @@ fun HomeScreen(
                                 onClick = {
                                     val p = promptText.trim()
                                     promptText = ""
-                                    onCreateProject(selectedAspect, p.ifBlank { null })
+                                    onCreateProject(p.ifBlank { null })
                                 }
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Start", tint = KlipsupColors.AccentCyan, modifier = Modifier.size(18.dp))
@@ -293,17 +258,17 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Quick Studio Modules Row
+            // Quick Studio Modules Row — Terminal & Browser open their OWN individual screens!
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                QuickModulePill("Terminal", Icons.Default.Terminal, onOpenTerminal)
+                QuickModulePill("Browser", Icons.Default.Language, onOpenBrowser)
                 QuickModulePill("Skills", Icons.Default.AutoAwesome) { onQuickModuleClick("Skills") }
                 QuickModulePill("MCP", Icons.Default.Hub) { onQuickModuleClick("MCP") }
-                QuickModulePill("Terminal", Icons.Default.Terminal) { onQuickModuleClick("Terminal") }
-                QuickModulePill("Browser", Icons.Default.Language) { onQuickModuleClick("Browser") }
             }
 
             Spacer(modifier = Modifier.height(18.dp))
@@ -335,32 +300,6 @@ fun HomeScreen(
 }
 
 @Composable
-private fun FormatChip(
-    label: String,
-    icon: ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val border = if (selected) KlipsupColors.AccentCyan else KlipsupColors.BorderSubtle
-    val bg = if (selected) KlipsupColors.AccentCyanDim.copy(alpha = 0.4f) else KlipsupColors.BgObsidian
-    val fg = if (selected) KlipsupColors.AccentCyan else KlipsupColors.TextPrimary
-
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(bg)
-            .border(1.dp, border, RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-    }
-}
-
-@Composable
 private fun QuickModulePill(
     label: String,
     icon: ImageVector,
@@ -375,7 +314,7 @@ private fun QuickModulePill(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, contentDescription = null, tint = KlipsupColors.TextPrimary, modifier = Modifier.size(15.dp))
+        Icon(icon, contentDescription = null, tint = KlipsupColors.AccentCyan, modifier = Modifier.size(15.dp))
         Spacer(modifier = Modifier.width(6.dp))
         Text(label, color = KlipsupColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }

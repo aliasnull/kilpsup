@@ -2,6 +2,7 @@ package app.aliasnull.klipsup.ui.editor
 
 import android.annotation.SuppressLint
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -29,6 +30,11 @@ class StageController {
         webView?.evaluateJavascript("window.KLIPSUP_SET_ASPECT && window.KLIPSUP_SET_ASPECT(${preset.w}, ${preset.h});", null)
     }
 
+    fun setCaption(text: String) {
+        val quoted = JSONObject.quote(text)
+        webView?.evaluateJavascript("window.KLIPSUP_SET_CAPTION && window.KLIPSUP_SET_CAPTION($quoted);", null)
+    }
+
     fun loadSceneCode(code: String) {
         val quoted = JSONObject.quote(code)
         webView?.evaluateJavascript("window.KLIPSUP_LOAD_CODE && window.KLIPSUP_LOAD_CODE($quoted);", null)
@@ -52,6 +58,7 @@ fun StageView(
     controller: StageController,
     aspectRatio: AspectRatioPreset,
     sceneCode: String,
+    activeCaption: String,
     currentTimeSec: Float,
     modifier: Modifier = Modifier
 ) {
@@ -61,6 +68,10 @@ fun StageView(
         modifier = modifier.fillMaxSize(),
         factory = { context ->
             WebView(context).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
                 setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 setBackgroundColor(android.graphics.Color.parseColor("#090A0D"))
                 settings.apply {
@@ -76,6 +87,7 @@ fun StageView(
                         pageReady = true
                         controller.setAspect(aspectRatio)
                         controller.loadSceneCode(sceneCode)
+                        controller.setCaption(activeCaption)
                         controller.seek(currentTimeSec)
                     }
                 }
@@ -91,6 +103,10 @@ fun StageView(
 
     LaunchedEffect(pageReady, sceneCode) {
         if (pageReady) controller.loadSceneCode(sceneCode)
+    }
+
+    LaunchedEffect(pageReady, activeCaption) {
+        if (pageReady) controller.setCaption(activeCaption)
     }
 
     LaunchedEffect(pageReady, currentTimeSec) {

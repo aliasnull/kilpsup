@@ -15,17 +15,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,43 +47,56 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CodeEditorView(
+fun CodeEditorScreen(
+    projectTitle: String,
     code: String,
-    onApplyCode: (String) -> Unit,
-    modifier: Modifier = Modifier
+    onApplyAndBack: (String) -> Unit,
+    onBack: () -> Unit
 ) {
     var draft by remember(code) { mutableStateOf(code) }
 
-    Column(modifier = modifier.fillMaxSize().background(KlipsupColors.BgObsidian)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(KlipsupColors.SurfaceCard)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("scene_01.js · Live WebGL2", color = KlipsupColors.TextSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-            Button(
-                onClick = { onApplyCode(draft) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = KlipsupColors.AccentCyan,
-                    contentColor = KlipsupColors.BgObsidian
-                ),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Text("Run on Stage", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
+    Scaffold(
+        containerColor = KlipsupColors.BgObsidian,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("scene_01.js", color = KlipsupColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                        Text(projectTitle, color = KlipsupColors.TextSecondary, fontSize = 11.sp)
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = KlipsupColors.TextPrimary)
+                    }
+                },
+                actions = {
+                    Button(
+                        onClick = { onApplyAndBack(draft) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = KlipsupColors.AccentCyan,
+                            contentColor = KlipsupColors.BgObsidian
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.padding(end = 8.dp)
+                    ) {
+                        Text("Run on Stage", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = KlipsupColors.SurfaceCard)
+            )
         }
+    ) { padding ->
         OutlinedTextField(
             value = draft,
             onValueChange = { draft = it },
             textStyle = TextStyle(
                 color = KlipsupColors.TextPrimary,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                lineHeight = 18.sp
+                fontSize = 13.sp,
+                lineHeight = 20.sp
             ),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = KlipsupColors.BgObsidian,
@@ -87,19 +104,19 @@ fun CodeEditorView(
                 focusedBorderColor = KlipsupColors.BgObsidian,
                 unfocusedBorderColor = KlipsupColors.BgObsidian
             ),
-            modifier = Modifier.weight(1f).fillMaxWidth()
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
         )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TerminalView(modifier: Modifier = Modifier) {
-    val lines = remember {
-        mutableStateListOf(
-            "KLIPSUP Embedded Shell (Android sh)",
-            "Type any command (e.g. uname -a, ls, pwd, env)..."
-        )
-    }
+fun TerminalScreen(
+    lines: MutableList<String>,
+    onBack: () -> Unit
+) {
     var command by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
@@ -127,52 +144,77 @@ fun TerminalView(modifier: Modifier = Modifier) {
         }
     }
 
-    Column(modifier = modifier.fillMaxSize().background(KlipsupColors.BgObsidian)) {
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            items(lines) { line ->
-                Text(
-                    text = line,
-                    color = if (line.startsWith("$ ")) KlipsupColors.AccentCyan else KlipsupColors.TextPrimary,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp
-                )
-            }
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(KlipsupColors.SurfaceCard)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("$", color = KlipsupColors.AccentCyan, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-            Spacer(modifier = Modifier.width(8.dp))
-            OutlinedTextField(
-                value = command,
-                onValueChange = { command = it },
-                placeholder = { Text("Enter shell command...", color = KlipsupColors.TextMuted, fontSize = 12.sp) },
-                singleLine = true,
-                textStyle = TextStyle(color = KlipsupColors.TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 12.sp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { runCommand(command) }),
-                shape = RoundedCornerShape(8.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = KlipsupColors.BgObsidian,
-                    unfocusedContainerColor = KlipsupColors.BgObsidian,
-                    focusedBorderColor = KlipsupColors.AccentCyan,
-                    unfocusedBorderColor = KlipsupColors.BorderSubtle
-                ),
-                modifier = Modifier.weight(1f)
+    Scaffold(
+        containerColor = KlipsupColors.BgObsidian,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("KLIPSUP Terminal", color = KlipsupColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("Embedded Android sh · Interconnected", color = KlipsupColors.AccentEmerald, fontSize = 11.sp)
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = KlipsupColors.TextPrimary)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = KlipsupColors.SurfaceCard)
             )
-            IconButton(onClick = { runCommand(command) }) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Run", tint = KlipsupColors.AccentCyan)
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .background(KlipsupColors.BgObsidian)
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                items(lines) { line ->
+                    Text(
+                        text = line,
+                        color = if (line.startsWith("$ ")) KlipsupColors.AccentCyan else KlipsupColors.TextPrimary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(KlipsupColors.SurfaceCard)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("$", color = KlipsupColors.AccentCyan, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.width(8.dp))
+                OutlinedTextField(
+                    value = command,
+                    onValueChange = { command = it },
+                    placeholder = { Text("Enter shell command (uname -a, ls, pwd)...", color = KlipsupColors.TextMuted, fontSize = 12.sp) },
+                    singleLine = true,
+                    textStyle = TextStyle(color = KlipsupColors.TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { runCommand(command) }),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = KlipsupColors.BgObsidian,
+                        unfocusedContainerColor = KlipsupColors.BgObsidian,
+                        focusedBorderColor = KlipsupColors.AccentCyan,
+                        unfocusedBorderColor = KlipsupColors.BorderSubtle
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { runCommand(command) }) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Run", tint = KlipsupColors.AccentCyan)
+                }
             }
         }
     }
