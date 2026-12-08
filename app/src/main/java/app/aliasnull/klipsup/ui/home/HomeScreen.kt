@@ -66,8 +66,10 @@ import app.aliasnull.klipsup.ui.theme.KlipsupColors
 fun HomeScreen(
     projects: List<KlipsupProject>,
     activeProviderLabel: String,
-    onCreateProject: (String?) -> Unit,
+    onCreateBlankProject: () -> Unit,
+    onSendHomePrompt: (String) -> Unit,
     onOpenProject: (KlipsupProject) -> Unit,
+    onOpenAgent: () -> Unit,
     onOpenSettingsHub: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenBrowser: () -> Unit,
@@ -79,14 +81,15 @@ fun HomeScreen(
     Scaffold(
         containerColor = KlipsupColors.BgObsidian,
         bottomBar = {
+            // Clean non-duplicated footer: Home | Agent | Browser | Settings
             NavigationBar(
                 containerColor = KlipsupColors.SurfaceCard,
                 tonalElevation = 0.dp
             ) {
                 val navItems = listOf(
                     Triple("Home", Icons.Default.Home, 0),
-                    Triple("Skills", Icons.Default.AutoAwesome, 1),
-                    Triple("MCP", Icons.Default.Hub, 2),
+                    Triple("Agent", Icons.Default.AutoAwesome, 1),
+                    Triple("Browser", Icons.Default.Language, 2),
                     Triple("Settings", Icons.Default.Settings, 3)
                 )
                 navItems.forEach { (label, icon, idx) ->
@@ -94,9 +97,9 @@ fun HomeScreen(
                         selected = bottomTab == idx,
                         onClick = {
                             when (idx) {
+                                1 -> onOpenAgent()
+                                2 -> onOpenBrowser()
                                 3 -> onOpenSettingsHub()
-                                1 -> onQuickModuleClick("Skills")
-                                2 -> onQuickModuleClick("MCP")
                                 else -> bottomTab = idx
                             }
                         },
@@ -121,7 +124,6 @@ fun HomeScreen(
                 .padding(horizontal = 16.dp)
         ) {
             Spacer(modifier = Modifier.height(12.dp))
-            // Top Bar (No duplicate Settings icon — Settings lives cleanly in Bottom Nav)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -175,7 +177,7 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Hero New Project Card (Clean — Aspect Ratio decided in Timeline or via Agent)
+            // Hero New Project + Direct Agent Starter Card
             Surface(
                 color = KlipsupColors.SurfaceCard,
                 shape = RoundedCornerShape(16.dp),
@@ -186,7 +188,7 @@ fun HomeScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onCreateProject(null) },
+                            .clickable(onClick = onCreateBlankProject),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -225,7 +227,7 @@ fun HomeScreen(
                         value = promptText,
                         onValueChange = { promptText = it },
                         placeholder = {
-                            Text("Ask Agent to create a video (e.g. 9:16 3D intro)...", color = KlipsupColors.TextMuted, fontSize = 12.sp)
+                            Text("Ask Agent to build a new video...", color = KlipsupColors.TextMuted, fontSize = 12.sp)
                         },
                         singleLine = true,
                         leadingIcon = {
@@ -235,11 +237,13 @@ fun HomeScreen(
                             IconButton(
                                 onClick = {
                                     val p = promptText.trim()
-                                    promptText = ""
-                                    onCreateProject(p.ifBlank { null })
+                                    if (p.isNotEmpty()) {
+                                        promptText = ""
+                                        onSendHomePrompt(p)
+                                    }
                                 }
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Start", tint = KlipsupColors.AccentCyan, modifier = Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Start Agent", tint = KlipsupColors.AccentCyan, modifier = Modifier.size(18.dp))
                             }
                         },
                         shape = RoundedCornerShape(12.dp),
@@ -258,7 +262,7 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Quick Studio Modules Row — Terminal & Browser open their OWN individual screens!
+            // Quick Studio Modules Row (No duplication with footer)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -266,7 +270,6 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 QuickModulePill("Terminal", Icons.Default.Terminal, onOpenTerminal)
-                QuickModulePill("Browser", Icons.Default.Language, onOpenBrowser)
                 QuickModulePill("Skills", Icons.Default.AutoAwesome) { onQuickModuleClick("Skills") }
                 QuickModulePill("MCP", Icons.Default.Hub) { onQuickModuleClick("MCP") }
             }

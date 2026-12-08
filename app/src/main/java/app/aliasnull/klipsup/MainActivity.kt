@@ -15,26 +15,30 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import app.aliasnull.klipsup.data.KlipsupProject
 import app.aliasnull.klipsup.data.ProjectStore
 import app.aliasnull.klipsup.data.ProviderStore
+import app.aliasnull.klipsup.data.freshBlankProject
+import app.aliasnull.klipsup.ui.agent.AgentScreen
 import app.aliasnull.klipsup.ui.editor.BrowserScreen
 import app.aliasnull.klipsup.ui.editor.CodeEditorScreen
 import app.aliasnull.klipsup.ui.editor.EditorScreen
 import app.aliasnull.klipsup.ui.editor.TerminalScreen
 import app.aliasnull.klipsup.ui.home.HomeScreen
 import app.aliasnull.klipsup.ui.settings.ByokProvidersScreen
+import app.aliasnull.klipsup.ui.settings.HardwareSettingsScreen
 import app.aliasnull.klipsup.ui.settings.SettingsHubScreen
 import app.aliasnull.klipsup.ui.theme.KlipsupTheme
 
 private enum class AppScreen {
     HOME,
     EDITOR,
+    AGENT,
     BROWSER,
     CODE,
     TERMINAL,
     SETTINGS_HUB,
-    BYOK_SETTINGS
+    BYOK_SETTINGS,
+    HARDWARE_SETTINGS
 }
 
 class MainActivity : ComponentActivity() {
@@ -63,10 +67,9 @@ private fun KlipsupRoot() {
 
     var screen by remember { mutableStateOf(AppScreen.HOME) }
     var returnScreen by remember { mutableStateOf(AppScreen.HOME) }
-    var activeProjectId by remember { mutableStateOf<String?>(null) }
+    var activeProjectId by remember { mutableStateOf(projects.firstOrNull()?.id) }
     var pendingPrompt by remember { mutableStateOf<String?>(null) }
 
-    // Shared interconnected state across Home, Timeline, Terminal, and Browser
     var sharedBrowserUrl by remember { mutableStateOf("https://threejs.org/examples/") }
     val sharedTerminalLines = remember {
         mutableStateListOf(
@@ -76,35 +79,51 @@ private fun KlipsupRoot() {
     }
 
     val activeProvider = providers.find { it.id == activeProviderId } ?: providers.first()
-    val activeProject = projects.find { it.id == activeProjectId }
+    val activeProject = projects.find { it.id == activeProjectId } ?: projects.firstOrNull()
 
     fun openIndividualScreen(target: AppScreen, from: AppScreen) {
         returnScreen = from
         screen = target
     }
 
+    fun saveUpdatedProject(updated: app.aliasnull.klipsup.data.KlipsupProject) {
+        projects = projects.map { if (it.id == updated.id) updated else it }
+        projectStore.saveProjects(projects)
+    }
+
     when (screen) {
         AppScreen.HOME -> HomeScreen(
             projects = projects,
             activeProviderLabel = "${activeProvider.name} · ${activeProvider.modelId.ifBlank { "No model" }}",
-            onCreateProject = { prompt ->
-                val newProj = KlipsupProject(title = "KLIPSUP_${projects.size + 1}")
+            onCreateBlankProject = {
+                val newProj = freshBlankProject("KLIPSUP_${projects.size + 1}")
+                projects = listOf(newProj) + projects
+                projectStore.saveProjects(projects)
+                activeProjectId = newProj.id
+                pendingPrompt = null
+                screen = AppScreen.EDITOR
+            },
+            onSendHomePrompt = { prompt ->
+                // Creates ONE clean blank project and opens dedicated AgentScreen directly!
+                val titleSlug = prompt.split(" ").take(3).joinToString("_").replace(Regex("[^A-Za-z0-9_]"), "").ifBlank { "Agent_${projects.size + 1}" }
+                val newProj = freshBlankProject(titleSlug)
                 projects = listOf(newProj) + projects
                 projectStore.saveProjects(projects)
                 activeProjectId = newProj.id
                 pendingPrompt = prompt
-                screen = AppScreen.EDITOR
+                openIndividualScreen(AppScreen.AGENT, AppScreen.HOME)
             },
             onOpenProject = { proj ->
                 activeProjectId = proj.id
                 pendingPrompt = null
                 screen = AppScreen.EDITOR
             },
+            onOpenAgent = { openIndividualScreen(AppScreen.AGENT, AppScreen.HOME) },
             onOpenSettingsHub = { screen = AppScreen.SETTINGS_HUB },
             onOpenTerminal = { openIndividualScreen(AppScreen.TERMINAL, AppScreen.HOME) },
             onOpenBrowser = { openIndividualScreen(AppScreen.BROWSER, AppScreen.HOME) },
             onQuickModuleClick = { module ->
-                Toast.makeText(context, "$module manager coming in Milestone 3", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "$module manager coming in Milestone 4", Toast.LENGTH_SHORT).show()
             }
         )
 
@@ -114,21 +133,39 @@ private fun KlipsupRoot() {
             } else {
                 EditorScreen(
                     project = activeProject,
-                    activeProvider = activeProvider,
-                    initialPrompt = pendingPrompt,
-                    onProjectChanged = { updated ->
-                        projects = projects.map { if (it.id == updated.id) updated else it }
-                        projectStore.saveProjects(projects)
-                    },
+                    onProjectChanged = ::saveUpdatedProject,
+                    onOpenAgent = { openIndividualScreen(AppScreen.AGENT, AppScreen.EDITOR) },
                     onOpenBrowser = { openIndividualScreen(AppScreen.BROWSER, AppScreen.EDITOR) },
                     onOpenCode = { openIndividualScreen(AppScreen.CODE, AppScreen.EDITOR) },
                     onOpenTerminal = { openIndividualScreen(AppScreen.TERMINAL, AppScreen.EDITOR) },
-                    onBack = {
-                        pendingPrompt = null
-                        screen = AppScreen.HOME
-                    }
+                    onBack = { screen = AppScreen.HOME }
                 )
             }
+        }
+
+        AppScreen.AGENT -> {
+            val targetProj = activeProject ?: freshBlankProject("KLIPSUP_1").also { created ->
+                projects = listOf(created) + projects
+                projectStore.saveProjects(projects)
+                activeProjectId = created.id
+            }
+            AgentScreen(
+                project = targetProj,
+                providers = providers,
+                activeProvider = activeProvider,
+                initialPrompt = pendingPrompt,
+                onClearInitialPrompt = { pendingPrompt = null },
+                onSelectProviderModel = { provId, modelId ->
+                    providers = providers.map { p -> if (p.id == provId) p.copy(modelId = modelId) else p }
+                    providerStore.saveProviders(providers)
+                    activeProviderId = provId
+                    providerStore.setActiveProviderId(provId)
+                },
+                onProjectUpdated = ::saveUpdatedProject,
+                onAppendTerminalLine = { line -> sharedTerminalLines.add(line) },
+                onOpenTimeline = { screen = AppScreen.EDITOR },
+                onBack = { screen = returnScreen }
+            )
         }
 
         AppScreen.BROWSER -> BrowserScreen(
@@ -143,7 +180,7 @@ private fun KlipsupRoot() {
         )
 
         AppScreen.CODE -> {
-            val proj = activeProject ?: projects.firstOrNull()
+            val proj = activeProject
             if (proj == null) {
                 screen = returnScreen
             } else {
@@ -151,9 +188,7 @@ private fun KlipsupRoot() {
                     projectTitle = proj.title,
                     code = proj.sceneCode,
                     onApplyAndBack = { newCode ->
-                        val updated = proj.copy(sceneCode = newCode, updatedAt = System.currentTimeMillis())
-                        projects = projects.map { if (it.id == updated.id) updated else it }
-                        projectStore.saveProjects(projects)
+                        saveUpdatedProject(proj.copy(sceneCode = newCode, updatedAt = System.currentTimeMillis()))
                         screen = returnScreen
                     },
                     onBack = { screen = returnScreen }
@@ -164,10 +199,12 @@ private fun KlipsupRoot() {
         AppScreen.SETTINGS_HUB -> SettingsHubScreen(
             activeProviderSummary = "Active: ${activeProvider.name} (${activeProvider.modelId.ifBlank { "None" }})",
             onOpenByok = { screen = AppScreen.BYOK_SETTINGS },
-            onOpenComingSoon = { label ->
-                Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
-            },
+            onOpenHardware = { screen = AppScreen.HARDWARE_SETTINGS },
             onBack = { screen = AppScreen.HOME }
+        )
+
+        AppScreen.HARDWARE_SETTINGS -> HardwareSettingsScreen(
+            onBack = { screen = AppScreen.SETTINGS_HUB }
         )
 
         AppScreen.BYOK_SETTINGS -> ByokProvidersScreen(

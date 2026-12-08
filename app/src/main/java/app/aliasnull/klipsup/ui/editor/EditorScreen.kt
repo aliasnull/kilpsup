@@ -1,5 +1,11 @@
 package app.aliasnull.klipsup.ui.editor
 
+import android.content.Intent
+import android.media.MediaPlayer
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,88 +16,71 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Upload
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.aliasnull.klipsup.agent.AgentMessage
-import app.aliasnull.klipsup.agent.KlipsupAgentClient
-import app.aliasnull.klipsup.data.AiProviderConfig
 import app.aliasnull.klipsup.data.KlipsupProject
 import app.aliasnull.klipsup.data.TimelineClip
+import app.aliasnull.klipsup.data.TimelineTrack
 import app.aliasnull.klipsup.data.TrackType
 import app.aliasnull.klipsup.ui.theme.KlipsupColors
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 @Composable
 fun EditorScreen(
     project: KlipsupProject,
-    activeProvider: AiProviderConfig,
-    initialPrompt: String?,
     onProjectChanged: (KlipsupProject) -> Unit,
+    onOpenAgent: () -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenCode: () -> Unit,
     onOpenTerminal: () -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     var isPlaying by remember { mutableStateOf(false) }
     var currentTimeSec by remember { mutableFloatStateOf(0f) }
     var selectedClipId by remember { mutableStateOf<String?>(null) }
     var showQualitySheet by remember { mutableStateOf(false) }
-    var agentExpanded by remember { mutableStateOf(false) }
-    var agentStatus by remember { mutableStateOf("Synced scene_01.js to Timeline") }
-    var promptInput by remember { mutableStateOf("") }
-    var agentBusy by remember { mutableStateOf(false) }
+    var showAddLayerDialog by remember { mutableStateOf(false) }
 
-    // Real Undo / Redo history stack for timeline, code, and settings edits
     val undoStack = remember(project.id) { mutableStateListOf<KlipsupProject>() }
     val redoStack = remember(project.id) { mutableStateListOf<KlipsupProject>() }
 
@@ -103,18 +92,96 @@ fun EditorScreen(
     }
 
     val stageController = remember { StageController() }
-    val agentClient = remember { KlipsupAgentClient() }
-    val messages = remember {
-        mutableStateListOf(
-            AgentMessage("assistant", "KLIPSUP Agent ready (${activeProvider.name} · ${activeProvider.modelId}). Ask me to code WebGL scenes, set aspect ratio, or edit clips.")
-        )
+
+    // Real Audio Playback via Android MediaPlayer synced to active Audio clip
+    val mediaPlayer = remember { MediaPlayer() }
+    var loadedAudioUri by remember { mutableStateOf("") }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                if (mediaPlayer.isPlaying) mediaPlayer.stop()
+                mediaPlayer.release()
+            }
+        }
     }
-    val scope = rememberCoroutineScope()
+
+    // Audio File Picker (imports real .mp3/.wav/.m4a into Audio track)
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val audioTrack = project.tracks.firstOrNull { it.type == TrackType.AUDIO }
+                ?: TimelineTrack(name = "Audio 1", type = TrackType.AUDIO)
+            val newTracks = if (project.tracks.any { it.id == audioTrack.id }) project.tracks else project.tracks + audioTrack
+            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "audio_clip.mp3"
+            val newClip = TimelineClip(
+                trackId = audioTrack.id,
+                trackType = TrackType.AUDIO,
+                name = fileName,
+                startSec = currentTimeSec,
+                durationSec = 15f,
+                mediaUri = uri.toString()
+            )
+            commitEdit(project.copy(tracks = newTracks, clips = project.clips + newClip))
+            Toast.makeText(context, "Imported audio: $fileName", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Overlay / Media File Picker (imports local video/image into Overlay track)
+    val overlayPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val overlayTrack = project.tracks.firstOrNull { it.type == TrackType.OVERLAY }
+                ?: TimelineTrack(name = "Overlay 1", type = TrackType.OVERLAY)
+            val newTracks = if (project.tracks.any { it.id == overlayTrack.id }) project.tracks else project.tracks + overlayTrack
+            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "overlay_media"
+            val newClip = TimelineClip(
+                trackId = overlayTrack.id,
+                trackType = TrackType.OVERLAY,
+                name = fileName,
+                startSec = currentTimeSec,
+                durationSec = 6f,
+                mediaUri = uri.toString()
+            )
+            commitEdit(project.copy(tracks = newTracks, clips = project.clips + newClip))
+            Toast.makeText(context, "Added overlay: $fileName", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val activeCaption = remember(project.clips, currentTimeSec) {
         project.clips
             .filter { it.trackType == TrackType.TEXT && currentTimeSec >= it.startSec && currentTimeSec <= it.endSec }
             .joinToString("\n") { it.content.ifBlank { it.name } }
+    }
+
+    val activeAudioClip = remember(project.clips, currentTimeSec) {
+        project.clips.firstOrNull {
+            it.trackType == TrackType.AUDIO && it.mediaUri.isNotBlank() && currentTimeSec >= it.startSec && currentTimeSec <= it.endSec
+        }
+    }
+
+    // Sync MediaPlayer with playhead & play/pause state
+    LaunchedEffect(isPlaying, activeAudioClip?.mediaUri) {
+        val clip = activeAudioClip
+        if (isPlaying && clip != null) {
+            runCatching {
+                if (loadedAudioUri != clip.mediaUri) {
+                    mediaPlayer.reset()
+                    mediaPlayer.setDataSource(context, Uri.parse(clip.mediaUri))
+                    mediaPlayer.prepare()
+                    loadedAudioUri = clip.mediaUri
+                }
+                val offsetMs = ((currentTimeSec - clip.startSec) * 1000f).toInt().coerceAtLeast(0)
+                mediaPlayer.seekTo(offsetMs)
+                mediaPlayer.start()
+            }
+        } else {
+            runCatching { if (mediaPlayer.isPlaying) mediaPlayer.pause() }
+        }
     }
 
     LaunchedEffect(isPlaying, project.settings.fps) {
@@ -126,41 +193,26 @@ fun EditorScreen(
         }
     }
 
-    fun sendToAgent(text: String) {
-        val clean = text.trim()
-        if (clean.isEmpty() || agentBusy) return
-        promptInput = ""
-        agentExpanded = true
-        agentBusy = true
-        agentStatus = "Thinking via ${activeProvider.name}..."
-        messages.add(AgentMessage("user", clean))
-
-        scope.launch {
-            val res = agentClient.sendPrompt(activeProvider, project, messages.toList(), clean)
-            agentBusy = false
-            res.onSuccess { reply ->
-                messages.add(reply)
-                if (!reply.appliedCode.isNullOrBlank()) {
-                    commitEdit(project.copy(sceneCode = reply.appliedCode))
-                    agentStatus = "Applied new WebGL scene code to Stage"
-                } else {
-                    agentStatus = "Agent replied"
-                }
-            }.onFailure { err ->
-                messages.add(AgentMessage("assistant", "Error: ${err.message}"))
-                agentStatus = "Check BYOK API Key in Settings"
-            }
-        }
-    }
-
-    LaunchedEffect(initialPrompt) {
-        if (!initialPrompt.isNullOrBlank()) {
-            sendToAgent(initialPrompt)
-        }
-    }
-
     fun handleManualTool(tool: String) {
         when (tool) {
+            "+ Layer" -> showAddLayerDialog = true
+            "Overlay" -> overlayPicker.launch(arrayOf("image/*", "video/*"))
+            "Audio" -> audioPicker.launch(arrayOf("audio/*"))
+            "Text" -> {
+                val track = project.tracks.firstOrNull { it.type == TrackType.TEXT }
+                    ?: TimelineTrack(name = "Text 1", type = TrackType.TEXT)
+                val newTracks = if (project.tracks.any { it.id == track.id }) project.tracks else project.tracks + track
+                val newClip = TimelineClip(
+                    trackId = track.id,
+                    trackType = TrackType.TEXT,
+                    name = "Caption @ ${currentTimeSec.toInt()}s",
+                    startSec = currentTimeSec,
+                    durationSec = 4f,
+                    content = "New Caption"
+                )
+                commitEdit(project.copy(tracks = newTracks, clips = project.clips + newClip))
+                selectedClipId = newClip.id
+            }
             "Split" -> {
                 val clip = project.clips.find { it.id == selectedClipId }
                     ?: project.clips.firstOrNull { currentTimeSec > it.startSec + 0.3f && currentTimeSec < it.endSec - 0.3f }
@@ -172,44 +224,32 @@ fun EditorScreen(
                             listOf(
                                 c.copy(durationSec = firstDur),
                                 TimelineClip(
+                                    trackId = c.trackId,
                                     trackType = c.trackType,
                                     name = "${c.name}_part2",
                                     startSec = currentTimeSec,
                                     durationSec = secondDur,
-                                    content = c.content
+                                    content = c.content,
+                                    mediaUri = c.mediaUri
                                 )
                             )
                         } else listOf(c)
                     }
                     commitEdit(project.copy(clips = updated))
-                    agentStatus = "Split ${clip.name} at ${formatTime(currentTimeSec)}"
                 } else {
-                    agentStatus = "Move playhead inside a clip to Split"
+                    Toast.makeText(context, "Move playhead inside a clip to Split", Toast.LENGTH_SHORT).show()
                 }
-            }
-            "Text" -> {
-                val newClip = TimelineClip(
-                    trackType = TrackType.TEXT,
-                    name = "Caption @ ${currentTimeSec.toInt()}s",
-                    startSec = currentTimeSec,
-                    durationSec = 4f,
-                    content = "New Caption"
-                )
-                commitEdit(project.copy(clips = project.clips + newClip))
-                selectedClipId = newClip.id
-                agentStatus = "Added Text clip at ${formatTime(currentTimeSec)}"
             }
             "Delete" -> {
                 if (selectedClipId != null) {
                     commitEdit(project.copy(clips = project.clips.filterNot { it.id == selectedClipId }))
                     selectedClipId = null
-                    agentStatus = "Deleted selected clip"
                 } else {
-                    agentStatus = "Tap a clip on the timeline first"
+                    Toast.makeText(context, "Tap a clip on timeline to delete", Toast.LENGTH_SHORT).show()
                 }
             }
             else -> {
-                agentStatus = "$tool selected — use timeline or ask Agent"
+                Toast.makeText(context, "$tool tool active — select a clip or ask Agent", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -219,7 +259,7 @@ fun EditorScreen(
             .fillMaxSize()
             .background(KlipsupColors.BgObsidian)
     ) {
-        // 1. Top Toolbar (Quality/FPS/Ratio dropdown, real Undo/Redo, Export)
+        // 1. Clean Top Bar (Back, Title + Quality/Ratio dropdown, Export)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -264,64 +304,23 @@ fun EditorScreen(
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = {
-                        if (undoStack.isNotEmpty()) {
-                            val prev = undoStack.removeAt(undoStack.lastIndex)
-                            redoStack.add(project)
-                            onProjectChanged(prev)
-                            agentStatus = "Undid last edit"
-                        }
-                    },
-                    enabled = undoStack.isNotEmpty(),
-                    modifier = Modifier.size(34.dp)
+            Surface(
+                color = KlipsupColors.AccentCyan,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.clickable { showQualitySheet = true }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Undo,
-                        contentDescription = "Undo",
-                        tint = if (undoStack.isNotEmpty()) KlipsupColors.TextPrimary else KlipsupColors.TextMuted,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        if (redoStack.isNotEmpty()) {
-                            val next = redoStack.removeAt(redoStack.lastIndex)
-                            undoStack.add(project)
-                            onProjectChanged(next)
-                            agentStatus = "Redid edit"
-                        }
-                    },
-                    enabled = redoStack.isNotEmpty(),
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Redo,
-                        contentDescription = "Redo",
-                        tint = if (redoStack.isNotEmpty()) KlipsupColors.TextPrimary else KlipsupColors.TextMuted,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                Surface(
-                    color = KlipsupColors.AccentCyan,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.clickable { showQualitySheet = true }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Upload, contentDescription = null, tint = KlipsupColors.BgObsidian, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Export", color = KlipsupColors.BgObsidian, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
+                    Icon(Icons.Default.Upload, contentDescription = null, tint = KlipsupColors.BgObsidian, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Export", color = KlipsupColors.BgObsidian, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
 
-        // 2. Interconnected Full-Screen Launch Bar (Code / Browser / Terminal open in full screen!)
+        // 2. Interconnected Full-Screen Launch Bar (Agent / Code / Browser / Terminal)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -329,16 +328,17 @@ fun EditorScreen(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            WorkspaceLaunchButton("Agent", Icons.Default.AutoAwesome, onOpenAgent, Modifier.weight(1f))
             WorkspaceLaunchButton("Code", Icons.Default.Code, onOpenCode, Modifier.weight(1f))
             WorkspaceLaunchButton("Browser", Icons.Default.Language, onOpenBrowser, Modifier.weight(1f))
             WorkspaceLaunchButton("Terminal", Icons.Default.Terminal, onOpenTerminal, Modifier.weight(1f))
         }
 
-        // 3. Dedicated Live WebGL2 Preview Stage (Always visible & full-sized!)
+        // 3. Full-Size Live WebGL2 Preview Stage
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(if (agentExpanded) 0.34f else 0.48f)
+                .weight(0.50f)
         ) {
             StageView(
                 controller = stageController,
@@ -349,52 +349,90 @@ fun EditorScreen(
             )
         }
 
-        // 4. Playback Bar + Snap Frame
+        // 4. Center Transport Bar (Timecode | Undo · Play/Pause · Redo | Snap — NO duplicate slider!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(KlipsupColors.SurfaceCard)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = { isPlaying = !isPlaying }, modifier = Modifier.size(32.dp)) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = "Play/Pause",
-                    tint = KlipsupColors.TextPrimary
-                )
-            }
-            Slider(
-                value = currentTimeSec,
-                onValueChange = {
-                    isPlaying = false
-                    currentTimeSec = it
-                },
-                valueRange = 0f..project.durationSec,
-                colors = SliderDefaults.colors(
-                    thumbColor = KlipsupColors.AccentCyan,
-                    activeTrackColor = KlipsupColors.AccentCyan
-                ),
-                modifier = Modifier.weight(1f)
-            )
             Text(
                 text = "${formatTime(currentTimeSec)} / ${formatTime(project.durationSec)}",
                 color = KlipsupColors.TextSecondary,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier.padding(horizontal = 6.dp)
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace
             )
+
+            // Centered Undo · Play/Pause · Redo
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                IconButton(
+                    onClick = {
+                        if (undoStack.isNotEmpty()) {
+                            val prev = undoStack.removeAt(undoStack.lastIndex)
+                            redoStack.add(project)
+                            onProjectChanged(prev)
+                        }
+                    },
+                    enabled = undoStack.isNotEmpty(),
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Undo,
+                        contentDescription = "Undo",
+                        tint = if (undoStack.isNotEmpty()) KlipsupColors.TextPrimary else KlipsupColors.TextMuted,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(KlipsupColors.AccentCyan)
+                        .clickable { isPlaying = !isPlaying },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = "Play/Pause",
+                        tint = KlipsupColors.BgObsidian,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        if (redoStack.isNotEmpty()) {
+                            val next = redoStack.removeAt(redoStack.lastIndex)
+                            undoStack.add(project)
+                            onProjectChanged(next)
+                        }
+                    },
+                    enabled = redoStack.isNotEmpty(),
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Redo,
+                        contentDescription = "Redo",
+                        tint = if (redoStack.isNotEmpty()) KlipsupColors.TextPrimary else KlipsupColors.TextMuted,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
             Surface(
                 color = KlipsupColors.BgObsidian,
                 shape = RoundedCornerShape(7.dp),
                 border = BorderStroke(1.dp, KlipsupColors.BorderSubtle),
                 modifier = Modifier.clickable {
                     stageController.snapFrame { dataUrl ->
-                        agentStatus = if (dataUrl.startsWith("data:image")) {
-                            "Captured frame @ ${formatTime(currentTimeSec)} for Agent"
-                        } else {
-                            "Frame capture ready"
-                        }
+                        val msg = if (dataUrl.startsWith("data:image")) "Snapped frame @ ${formatTime(currentTimeSec)}" else "Stage ready"
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     }
                 }
             ) {
@@ -402,151 +440,51 @@ fun EditorScreen(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.CameraAlt, contentDescription = "Snap Frame", tint = KlipsupColors.TextPrimary, modifier = Modifier.size(13.dp))
+                    Icon(Icons.Default.CameraAlt, contentDescription = "Snap", tint = KlipsupColors.TextPrimary, modifier = Modifier.size(13.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Snap", color = KlipsupColors.TextPrimary, fontSize = 10.sp)
                 }
             }
         }
 
-        // 5. Multi-Track Timeline (or Expanded Agent Chat)
-        if (agentExpanded) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(0.46f)
-                    .background(KlipsupColors.BgObsidian)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(messages) { msg ->
-                    val isUser = msg.role == "user"
-                    Surface(
-                        color = if (isUser) KlipsupColors.AccentCyanDim.copy(alpha = 0.4f) else KlipsupColors.SurfaceCard,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, if (isUser) KlipsupColors.AccentCyan else KlipsupColors.BorderSubtle),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Text(
-                                text = if (isUser) "You" else "KLIPSUP Agent",
-                                color = if (isUser) KlipsupColors.AccentCyan else KlipsupColors.AccentEmerald,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(msg.text, color = KlipsupColors.TextPrimary, fontSize = 12.sp, lineHeight = 17.sp)
-                        }
-                    }
-                }
-            }
-        } else {
-            MultiTrackTimeline(
-                clips = project.clips,
-                durationSec = project.durationSec,
-                currentTimeSec = currentTimeSec,
-                selectedClipId = selectedClipId,
-                onSeek = {
-                    isPlaying = false
-                    currentTimeSec = it
-                },
-                onSelectClip = { selectedClipId = it },
-                modifier = Modifier.weight(0.32f)
-            )
-            ManualToolsBar(
-                hasSelection = selectedClipId != null,
-                onToolAction = { handleManualTool(it) }
-            )
-        }
+        // 5. Interactive Draggable Multi-Track Timeline (Unlimited Dynamic Layers)
+        MultiTrackTimeline(
+            tracks = project.tracks,
+            clips = project.clips,
+            durationSec = project.durationSec,
+            currentTimeSec = currentTimeSec,
+            selectedClipId = selectedClipId,
+            onSeek = {
+                isPlaying = false
+                currentTimeSec = it
+            },
+            onSelectClip = { selectedClipId = it },
+            onAddLayerClick = { showAddLayerDialog = true },
+            modifier = Modifier.weight(0.38f)
+        )
 
-        // 6. Agent Status Strip + Prompt Dock
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(KlipsupColors.SurfaceCard)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { agentExpanded = !agentExpanded }
-                    .padding(bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (agentBusy) KlipsupColors.AccentAmber else KlipsupColors.AccentCyan)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Agent · $agentStatus",
-                        color = KlipsupColors.TextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Icon(
-                    imageVector = if (agentExpanded) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
-                    contentDescription = "Toggle Agent Drawer",
-                    tint = KlipsupColors.TextSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+        // 6. Scrollable Manual NLE Editing Toolbar
+        ManualToolsBar(
+            hasSelection = selectedClipId != null,
+            onToolAction = { handleManualTool(it) }
+        )
+    }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = promptInput,
-                    onValueChange = { promptInput = it },
-                    placeholder = { Text("Ask Agent to edit, code, or animate...", color = KlipsupColors.TextMuted, fontSize = 12.sp) },
-                    singleLine = true,
-                    leadingIcon = {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = KlipsupColors.AccentCyan, modifier = Modifier.size(17.dp))
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = KlipsupColors.BgObsidian,
-                        unfocusedContainerColor = KlipsupColors.BgObsidian,
-                        focusedBorderColor = KlipsupColors.AccentCyan,
-                        unfocusedBorderColor = KlipsupColors.BorderSubtle,
-                        focusedTextColor = KlipsupColors.TextPrimary,
-                        unfocusedTextColor = KlipsupColors.TextPrimary
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Surface(
-                    color = KlipsupColors.AccentCyan,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clickable { sendToAgent(promptInput) }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (agentBusy) {
-                            CircularProgressIndicator(color = KlipsupColors.BgObsidian, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                        } else {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = KlipsupColors.BgObsidian, modifier = Modifier.size(19.dp))
-                        }
-                    }
-                }
-            }
-        }
+    if (showAddLayerDialog) {
+        AddLayerDialog(
+            onAddLayer = { type ->
+                val count = project.tracks.count { it.type == type } + 1
+                val newTrack = TimelineTrack(name = "${type.label} $count", type = type)
+                commitEdit(project.copy(tracks = project.tracks + newTrack))
+            },
+            onDismiss = { showAddLayerDialog = false }
+        )
     }
 
     if (showQualitySheet) {
         QualitySettingsSheet(
             settings = project.settings,
-            onUpdate = { newSettings ->
-                commitEdit(project.copy(settings = newSettings))
-            },
+            onUpdate = { newSettings -> commitEdit(project.copy(settings = newSettings)) },
             onDismiss = { showQualitySheet = false }
         )
     }
@@ -571,7 +509,7 @@ private fun WorkspaceLaunchButton(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(icon, contentDescription = label, tint = KlipsupColors.AccentCyan, modifier = Modifier.size(14.dp))
-            Spacer(modifier = Modifier.width(5.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             Text(label, color = KlipsupColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         }
     }
