@@ -7,14 +7,17 @@ import java.io.File
 import java.util.UUID
 
 enum class AspectRatioPreset(val label: String, val w: Int, val h: Int) {
-    PORTRAIT_9_16("9:16 Short", 9, 16),
-    LANDSCAPE_16_9("16:9 Video", 16, 9),
-    SQUARE_1_1("1:1 Square", 1, 1)
+    ORIGINAL("Original", 9, 16),
+    PORTRAIT_9_16("9:16", 9, 16),
+    LANDSCAPE_16_9("16:9", 16, 9),
+    PORTRAIT_4_5("4:5", 4, 5),
+    SQUARE_1_1("1:1", 1, 1)
 }
 
 enum class ResolutionPreset(val label: String, val shortEdge: Int) {
-    HD_720("720p", 720),
-    FHD_1080("1080p", 1080),
+    SD_540("540P", 540),
+    HD_720("720P", 720),
+    FHD_1080("1080P", 1080),
     UHD_4K("4K", 2160)
 }
 
@@ -35,13 +38,23 @@ data class TimelineTrack(
 )
 
 data class VideoSettings(
+    val exportFormat: String = "Video", // "Video" or "GIF"
     val aspectRatio: AspectRatioPreset = AspectRatioPreset.PORTRAIT_9_16,
     val resolution: ResolutionPreset = ResolutionPreset.FHD_1080,
-    val fps: Int = 60,
-    val bitrateMbps: Int = 16,
+    val fps: Int = 30,
+    val bitrateMbps: Int = 20,
     val codec: String = "H.264"
 ) {
-    val summaryLabel: String get() = "${resolution.label} · ${fps}fps"
+    val summaryLabel: String get() = resolution.label
+
+    fun estimatedSizeLabel(durationSec: Float): String {
+        val mb = (durationSec.coerceAtLeast(1f) * bitrateMbps) / 8f
+        return if (mb >= 1024f) {
+            String.format("Export video size is about %.1f GB", mb / 1024f)
+        } else {
+            String.format("Export video size is about %.0f MB", mb)
+        }
+    }
 }
 
 data class TimelineClip(
@@ -53,7 +66,8 @@ data class TimelineClip(
     val durationSec: Float,
     val speed: Float = 1f,
     val content: String = "",
-    val mediaUri: String = ""
+    val mediaUri: String = "",
+    val isVideo: Boolean = false
 ) {
     val endSec: Float get() = startSec + durationSec
 }
@@ -62,64 +76,31 @@ data class KlipsupProject(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
     val settings: VideoSettings = VideoSettings(),
-    val durationSec: Float = 30f,
-    val sceneCode: String = DEFAULT_SCENE_CODE,
-    val tracks: List<TimelineTrack> = defaultTracks(),
+    val durationSec: Float = 15f,
+    val sceneCode: String = "",
+    val tracks: List<TimelineTrack> = listOf(
+        TimelineTrack(id = "main_track", name = "Main", type = TrackType.MEDIA)
+    ),
     val clips: List<TimelineClip> = emptyList(),
     val updatedAt: Long = System.currentTimeMillis()
 )
 
-const val DEFAULT_SCENE_CODE = """// KLIPSUP Live WebGL2 Scene (scene_01.js)
-// Edit here or ask the AI Agent to animate!
-function render({ gl, canvas, time, renderDefault }) {
-  renderDefault(time);
-}"""
-
-fun defaultTracks(): List<TimelineTrack> = listOf(
-    TimelineTrack(id = "track_3d_1", name = "3D 1", type = TrackType.CODE_3D),
-    TimelineTrack(id = "track_media_1", name = "Media 1", type = TrackType.MEDIA),
-    TimelineTrack(id = "track_text_1", name = "Text 1", type = TrackType.TEXT),
-    TimelineTrack(id = "track_audio_1", name = "Audio 1", type = TrackType.AUDIO)
-)
-
-fun starterDemoProject(title: String, aspect: AspectRatioPreset = AspectRatioPreset.PORTRAIT_9_16): KlipsupProject {
-    val tracks = defaultTracks()
-    return KlipsupProject(
-        title = title,
-        settings = VideoSettings(aspectRatio = aspect),
-        durationSec = 30f,
-        tracks = tracks,
-        clips = listOf(
-            TimelineClip(trackId = "track_3d_1", trackType = TrackType.CODE_3D, name = "scene_01.js", startSec = 0f, durationSec = 15f, content = DEFAULT_SCENE_CODE),
-            TimelineClip(trackId = "track_text_1", trackType = TrackType.TEXT, name = "KLIPSUP Studio", startSec = 1f, durationSec = 6f, content = "KLIPSUP WebGL2 Studio")
-        )
-    )
-}
-
-fun freshBlankProject(title: String): KlipsupProject {
-    val tracks = defaultTracks()
+fun createEmptyProject(title: String): KlipsupProject {
     return KlipsupProject(
         title = title,
         settings = VideoSettings(),
-        durationSec = 30f,
-        tracks = tracks,
-        clips = listOf(
-            TimelineClip(trackId = "track_3d_1", trackType = TrackType.CODE_3D, name = "scene_01.js", startSec = 0f, durationSec = 15f, content = DEFAULT_SCENE_CODE)
-        )
+        durationSec = 15f,
+        sceneCode = "",
+        tracks = listOf(TimelineTrack(id = "main_track", name = "Main", type = TrackType.MEDIA)),
+        clips = emptyList()
     )
 }
 
 class ProjectStore(context: Context) {
-    private val file = File(context.filesDir, "klipsup_projects_v2.json")
+    private val file = File(context.filesDir, "klipsup_projects_v4.json")
 
     fun loadProjects(): List<KlipsupProject> {
-        if (!file.exists()) {
-            val starter = listOf(
-                starterDemoProject("Demo_9x16", AspectRatioPreset.PORTRAIT_9_16)
-            )
-            saveProjects(starter)
-            return starter
-        }
+        if (!file.exists()) return emptyList()
         return runCatching {
             val arr = JSONArray(file.readText())
             (0 until arr.length()).map { i -> parseProject(arr.getJSONObject(i)) }
@@ -158,12 +139,14 @@ class ProjectStore(context: Context) {
                     put("speed", c.speed.toDouble())
                     put("content", c.content)
                     put("mediaUri", c.mediaUri)
+                    put("isVideo", c.isVideo)
                 }
             )
         }
         return JSONObject().apply {
             put("id", p.id)
             put("title", p.title)
+            put("exportFormat", p.settings.exportFormat)
             put("aspectRatio", p.settings.aspectRatio.name)
             put("resolution", p.settings.resolution.name)
             put("fps", p.settings.fps)
@@ -184,18 +167,18 @@ class ProjectStore(context: Context) {
                 val t = tracksArr.getJSONObject(i)
                 TimelineTrack(
                     id = t.optString("id", UUID.randomUUID().toString()),
-                    name = t.optString("name", "Layer"),
+                    name = t.optString("name", "Main"),
                     type = runCatching { TrackType.valueOf(t.getString("type")) }.getOrDefault(TrackType.MEDIA),
                     muted = t.optBoolean("muted", false),
                     locked = t.optBoolean("locked", false)
                 )
             }
-        } else defaultTracks()
+        } else listOf(TimelineTrack(id = "main_track", name = "Main", type = TrackType.MEDIA))
 
         val clipsArr = obj.optJSONArray("clips") ?: JSONArray()
         val clips = (0 until clipsArr.length()).map { idx ->
             val c = clipsArr.getJSONObject(idx)
-            val tType = runCatching { TrackType.valueOf(c.getString("trackType")) }.getOrDefault(TrackType.CODE_3D)
+            val tType = runCatching { TrackType.valueOf(c.getString("trackType")) }.getOrDefault(TrackType.MEDIA)
             val fallbackTrackId = tracks.firstOrNull { it.type == tType }?.id ?: tracks.first().id
             TimelineClip(
                 id = c.optString("id", UUID.randomUUID().toString()),
@@ -206,23 +189,25 @@ class ProjectStore(context: Context) {
                 durationSec = c.optDouble("durationSec", 5.0).toFloat(),
                 speed = c.optDouble("speed", 1.0).toFloat(),
                 content = c.optString("content", ""),
-                mediaUri = c.optString("mediaUri", "")
+                mediaUri = c.optString("mediaUri", ""),
+                isVideo = c.optBoolean("isVideo", false)
             )
         }
         return KlipsupProject(
             id = obj.optString("id", UUID.randomUUID().toString()),
             title = obj.optString("title", "Untitled"),
             settings = VideoSettings(
+                exportFormat = obj.optString("exportFormat", "Video"),
                 aspectRatio = runCatching { AspectRatioPreset.valueOf(obj.getString("aspectRatio")) }
                     .getOrDefault(AspectRatioPreset.PORTRAIT_9_16),
                 resolution = runCatching { ResolutionPreset.valueOf(obj.getString("resolution")) }
                     .getOrDefault(ResolutionPreset.FHD_1080),
-                fps = obj.optInt("fps", 60),
-                bitrateMbps = obj.optInt("bitrateMbps", 16),
+                fps = obj.optInt("fps", 30),
+                bitrateMbps = obj.optInt("bitrateMbps", 20),
                 codec = obj.optString("codec", "H.264")
             ),
-            durationSec = obj.optDouble("durationSec", 30.0).toFloat(),
-            sceneCode = obj.optString("sceneCode", DEFAULT_SCENE_CODE),
+            durationSec = obj.optDouble("durationSec", 15.0).toFloat(),
+            sceneCode = obj.optString("sceneCode", ""),
             tracks = tracks,
             clips = clips,
             updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())

@@ -6,6 +6,9 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,21 +22,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -49,17 +52,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.aliasnull.klipsup.data.KlipsupProject
 import app.aliasnull.klipsup.data.TimelineClip
-import app.aliasnull.klipsup.data.TimelineTrack
 import app.aliasnull.klipsup.data.TrackType
 import app.aliasnull.klipsup.ui.theme.KlipsupColors
 import kotlinx.coroutines.delay
@@ -76,10 +77,10 @@ fun EditorScreen(
 ) {
     val context = LocalContext.current
     var isPlaying by remember { mutableStateOf(false) }
+    var isMuted by remember { mutableStateOf(false) }
     var currentTimeSec by remember { mutableFloatStateOf(0f) }
     var selectedClipId by remember { mutableStateOf<String?>(null) }
-    var showQualitySheet by remember { mutableStateOf(false) }
-    var showAddLayerDialog by remember { mutableStateOf(false) }
+    var showQualityPanel by remember { mutableStateOf(false) }
 
     val undoStack = remember(project.id) { mutableStateListOf<KlipsupProject>() }
     val redoStack = remember(project.id) { mutableStateListOf<KlipsupProject>() }
@@ -88,12 +89,16 @@ fun EditorScreen(
         undoStack.add(project)
         if (undoStack.size > 30) undoStack.removeAt(0)
         redoStack.clear()
-        onProjectChanged(next.copy(updatedAt = System.currentTimeMillis()))
+        val maxEnd = next.clips.maxOfOrNull { it.endSec } ?: 15f
+        onProjectChanged(
+            next.copy(
+                durationSec = maxEnd.coerceAtLeast(15f),
+                updatedAt = System.currentTimeMillis()
+            )
+        )
     }
 
     val stageController = remember { StageController() }
-
-    // Real Audio Playback via Android MediaPlayer synced to active Audio clip
     val mediaPlayer = remember { MediaPlayer() }
     var loadedAudioUri by remember { mutableStateOf("") }
 
@@ -106,68 +111,91 @@ fun EditorScreen(
         }
     }
 
-    // Audio File Picker (imports real .mp3/.wav/.m4a into Audio track)
+    // Real Main Media Picker (Photo or Video -> auto-added to Main track)
+    val mainMediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            val isVid = mime.startsWith("video/")
+            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: if (isVid) "clip.mp4" else "photo.jpg"
+            val startAt = project.clips.filter { it.trackType == TrackType.MEDIA }.maxOfOrNull { it.endSec } ?: 0f
+            val newClip = TimelineClip(
+                trackId = "main_track",
+                trackType = TrackType.MEDIA,
+                name = fileName,
+                startSec = startAt,
+                durationSec = if (isVid) 8f else 4f,
+                mediaUri = uri.toString(),
+                isVideo = isVid
+            )
+            commitEdit(project.copy(clips = project.clips + newClip))
+        }
+    }
+
+    // Real Overlay Picker (auto-spawns Overlay layer!)
+    val overlayPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            val isVid = mime.startsWith("video/")
+            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "overlay"
+            val newClip = TimelineClip(
+                trackId = "overlay_track",
+                trackType = TrackType.OVERLAY,
+                name = fileName,
+                startSec = currentTimeSec,
+                durationSec = 5f,
+                mediaUri = uri.toString(),
+                isVideo = isVid
+            )
+            commitEdit(project.copy(clips = project.clips + newClip))
+        }
+    }
+
+    // Real Audio Picker (auto-spawns Audio layer + plays with MediaPlayer!)
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val audioTrack = project.tracks.firstOrNull { it.type == TrackType.AUDIO }
-                ?: TimelineTrack(name = "Audio 1", type = TrackType.AUDIO)
-            val newTracks = if (project.tracks.any { it.id == audioTrack.id }) project.tracks else project.tracks + audioTrack
-            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "audio_clip.mp3"
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "audio.mp3"
             val newClip = TimelineClip(
-                trackId = audioTrack.id,
+                trackId = "audio_track",
                 trackType = TrackType.AUDIO,
                 name = fileName,
                 startSec = currentTimeSec,
                 durationSec = 15f,
                 mediaUri = uri.toString()
             )
-            commitEdit(project.copy(tracks = newTracks, clips = project.clips + newClip))
-            Toast.makeText(context, "Imported audio: $fileName", Toast.LENGTH_SHORT).show()
+            commitEdit(project.copy(clips = project.clips + newClip))
         }
     }
 
-    // Overlay / Media File Picker (imports local video/image into Overlay track)
-    val overlayPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val overlayTrack = project.tracks.firstOrNull { it.type == TrackType.OVERLAY }
-                ?: TimelineTrack(name = "Overlay 1", type = TrackType.OVERLAY)
-            val newTracks = if (project.tracks.any { it.id == overlayTrack.id }) project.tracks else project.tracks + overlayTrack
-            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "overlay_media"
-            val newClip = TimelineClip(
-                trackId = overlayTrack.id,
-                trackType = TrackType.OVERLAY,
-                name = fileName,
-                startSec = currentTimeSec,
-                durationSec = 6f,
-                mediaUri = uri.toString()
-            )
-            commitEdit(project.copy(tracks = newTracks, clips = project.clips + newClip))
-            Toast.makeText(context, "Added overlay: $fileName", Toast.LENGTH_SHORT).show()
+    val activeMediaClip = remember(project.clips, currentTimeSec) {
+        project.clips.firstOrNull {
+            it.trackType == TrackType.MEDIA && currentTimeSec >= it.startSec && currentTimeSec <= it.endSec
         }
     }
-
+    val activeOverlayClip = remember(project.clips, currentTimeSec) {
+        project.clips.firstOrNull {
+            it.trackType == TrackType.OVERLAY && currentTimeSec >= it.startSec && currentTimeSec <= it.endSec
+        }
+    }
     val activeCaption = remember(project.clips, currentTimeSec) {
         project.clips
             .filter { it.trackType == TrackType.TEXT && currentTimeSec >= it.startSec && currentTimeSec <= it.endSec }
             .joinToString("\n") { it.content.ifBlank { it.name } }
     }
-
     val activeAudioClip = remember(project.clips, currentTimeSec) {
         project.clips.firstOrNull {
-            it.trackType == TrackType.AUDIO && it.mediaUri.isNotBlank() && currentTimeSec >= it.startSec && currentTimeSec <= it.endSec
+            (it.trackType == TrackType.AUDIO || (it.trackType == TrackType.MEDIA && it.isVideo)) &&
+                it.mediaUri.isNotBlank() &&
+                currentTimeSec >= it.startSec && currentTimeSec <= it.endSec
         }
     }
 
-    // Sync MediaPlayer with playhead & play/pause state
-    LaunchedEffect(isPlaying, activeAudioClip?.mediaUri) {
+    // Real Audio Playback Sync
+    LaunchedEffect(isPlaying, isMuted, activeAudioClip?.mediaUri) {
         val clip = activeAudioClip
-        if (isPlaying && clip != null) {
+        if (isPlaying && !isMuted && clip != null) {
             runCatching {
                 if (loadedAudioUri != clip.mediaUri) {
                     mediaPlayer.reset()
@@ -185,37 +213,40 @@ fun EditorScreen(
     }
 
     LaunchedEffect(isPlaying, project.settings.fps) {
-        val frameMs = (1000L / project.settings.fps.coerceIn(15, 60))
+        val frameMs = (1000L / project.settings.fps.coerceIn(24, 60))
         while (isPlaying) {
             delay(frameMs)
             val next = currentTimeSec + (frameMs / 1000f)
-            currentTimeSec = if (next >= project.durationSec) 0f else next
+            if (next >= project.durationSec) {
+                currentTimeSec = 0f
+                isPlaying = false
+            } else {
+                currentTimeSec = next
+            }
         }
     }
 
-    fun handleManualTool(tool: String) {
+    fun addSubtitleAtPlayhead() {
+        val newClip = TimelineClip(
+            trackId = "text_track",
+            trackType = TrackType.TEXT,
+            name = "Subtitle @ ${currentTimeSec.toInt()}s",
+            startSec = currentTimeSec,
+            durationSec = 4f,
+            content = "Subtitle Text"
+        )
+        commitEdit(project.copy(clips = project.clips + newClip))
+        selectedClipId = newClip.id
+    }
+
+    fun handleTool(tool: String) {
         when (tool) {
-            "+ Layer" -> showAddLayerDialog = true
-            "Overlay" -> overlayPicker.launch(arrayOf("image/*", "video/*"))
             "Audio" -> audioPicker.launch(arrayOf("audio/*"))
-            "Text" -> {
-                val track = project.tracks.firstOrNull { it.type == TrackType.TEXT }
-                    ?: TimelineTrack(name = "Text 1", type = TrackType.TEXT)
-                val newTracks = if (project.tracks.any { it.id == track.id }) project.tracks else project.tracks + track
-                val newClip = TimelineClip(
-                    trackId = track.id,
-                    trackType = TrackType.TEXT,
-                    name = "Caption @ ${currentTimeSec.toInt()}s",
-                    startSec = currentTimeSec,
-                    durationSec = 4f,
-                    content = "New Caption"
-                )
-                commitEdit(project.copy(tracks = newTracks, clips = project.clips + newClip))
-                selectedClipId = newClip.id
-            }
+            "Overlay" -> overlayPicker.launch(arrayOf("image/*", "video/*"))
+            "Subtitles" -> addSubtitleAtPlayhead()
             "Split" -> {
                 val clip = project.clips.find { it.id == selectedClipId }
-                    ?: project.clips.firstOrNull { currentTimeSec > it.startSec + 0.3f && currentTimeSec < it.endSec - 0.3f }
+                    ?: project.clips.firstOrNull { currentTimeSec > it.startSec + 0.25f && currentTimeSec < it.endSec - 0.25f }
                 if (clip != null && currentTimeSec > clip.startSec + 0.2f && currentTimeSec < clip.endSec - 0.2f) {
                     val firstDur = currentTimeSec - clip.startSec
                     val secondDur = clip.durationSec - firstDur
@@ -223,21 +254,18 @@ fun EditorScreen(
                         if (c.id == clip.id) {
                             listOf(
                                 c.copy(durationSec = firstDur),
-                                TimelineClip(
-                                    trackId = c.trackId,
-                                    trackType = c.trackType,
-                                    name = "${c.name}_part2",
+                                c.copy(
+                                    id = java.util.UUID.randomUUID().toString(),
+                                    name = "${c.name}_2",
                                     startSec = currentTimeSec,
-                                    durationSec = secondDur,
-                                    content = c.content,
-                                    mediaUri = c.mediaUri
+                                    durationSec = secondDur
                                 )
                             )
                         } else listOf(c)
                     }
                     commitEdit(project.copy(clips = updated))
                 } else {
-                    Toast.makeText(context, "Move playhead inside a clip to Split", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Slide timeline inside a clip to Split", Toast.LENGTH_SHORT).show()
                 }
             }
             "Delete" -> {
@@ -245,280 +273,262 @@ fun EditorScreen(
                     commitEdit(project.copy(clips = project.clips.filterNot { it.id == selectedClipId }))
                     selectedClipId = null
                 } else {
-                    Toast.makeText(context, "Tap a clip on timeline to delete", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Tap a clip to delete", Toast.LENGTH_SHORT).show()
                 }
             }
-            else -> {
-                Toast.makeText(context, "$tool tool active — select a clip or ask Agent", Toast.LENGTH_SHORT).show()
-            }
+            else -> Toast.makeText(context, "$tool ready", Toast.LENGTH_SHORT).show()
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(KlipsupColors.BgObsidian)
-    ) {
-        // 1. Clean Top Bar (Back, Title + Quality/Ratio dropdown, Export)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(KlipsupColors.SurfaceCard)
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0A0B0E))) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 1. KwaiCut-Clean Top Bar: Close (×) | 1080P ▾ | Export
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0E0F12))
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = KlipsupColors.TextPrimary)
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
                 }
-                Column(modifier = Modifier.padding(end = 6.dp)) {
-                    Text(
-                        text = project.title,
-                        color = KlipsupColors.TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Surface(
-                        color = KlipsupColors.BgObsidian,
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(1.dp, KlipsupColors.BorderSubtle),
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .clickable { showQualitySheet = true }
+                        color = Color(0xFF1D2028),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.clickable { showQualityPanel = !showQualityPanel }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "${project.settings.aspectRatio.w}:${project.settings.aspectRatio.h} · ${project.settings.summaryLabel}",
-                                color = KlipsupColors.TextSecondary,
-                                fontSize = 10.sp
+                            Text(project.settings.summaryLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Icon(
+                                imageVector = if (showQualityPanel) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Quality",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
                             )
-                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Quality", tint = KlipsupColors.TextSecondary, modifier = Modifier.size(13.dp))
                         }
+                    }
+
+                    Surface(
+                        color = KlipsupColors.AccentCyan,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.clickable {
+                            showQualityPanel = false
+                            Toast.makeText(
+                                context,
+                                "Export ${project.settings.resolution.label} ${project.settings.fps}fps (${project.settings.bitrateMbps}Mbps) ready in Milestone 5",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    ) {
+                        Text(
+                            text = "Export",
+                            color = KlipsupColors.BgObsidian,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
                     }
                 }
             }
 
-            Surface(
-                color = KlipsupColors.AccentCyan,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.clickable { showQualitySheet = true }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.Upload, contentDescription = null, tint = KlipsupColors.BgObsidian, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Export", color = KlipsupColors.BgObsidian, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        // 2. Interconnected Full-Screen Launch Bar (Agent / Code / Browser / Terminal)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(KlipsupColors.BgObsidian)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            WorkspaceLaunchButton("Agent", Icons.Default.AutoAwesome, onOpenAgent, Modifier.weight(1f))
-            WorkspaceLaunchButton("Code", Icons.Default.Code, onOpenCode, Modifier.weight(1f))
-            WorkspaceLaunchButton("Browser", Icons.Default.Language, onOpenBrowser, Modifier.weight(1f))
-            WorkspaceLaunchButton("Terminal", Icons.Default.Terminal, onOpenTerminal, Modifier.weight(1f))
-        }
-
-        // 3. Full-Size Live WebGL2 Preview Stage
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(0.50f)
-        ) {
-            StageView(
-                controller = stageController,
-                aspectRatio = project.settings.aspectRatio,
-                sceneCode = project.sceneCode,
-                activeCaption = activeCaption,
-                currentTimeSec = currentTimeSec
-            )
-        }
-
-        // 4. Center Transport Bar (Timecode | Undo · Play/Pause · Redo | Snap — NO duplicate slider!)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(KlipsupColors.SurfaceCard)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "${formatTime(currentTimeSec)} / ${formatTime(project.durationSec)}",
-                color = KlipsupColors.TextSecondary,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace
-            )
-
-            // Centered Undo · Play/Pause · Redo
+            // 2. Compact Interconnected Full-Screen Launchers (Agent | Code | Browser | Terminal)
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0E0F12))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                IconButton(
-                    onClick = {
-                        if (undoStack.isNotEmpty()) {
-                            val prev = undoStack.removeAt(undoStack.lastIndex)
-                            redoStack.add(project)
-                            onProjectChanged(prev)
-                        }
-                    },
-                    enabled = undoStack.isNotEmpty(),
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Undo,
-                        contentDescription = "Undo",
-                        tint = if (undoStack.isNotEmpty()) KlipsupColors.TextPrimary else KlipsupColors.TextMuted,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(KlipsupColors.AccentCyan)
-                        .clickable { isPlaying = !isPlaying },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = "Play/Pause",
-                        tint = KlipsupColors.BgObsidian,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        if (redoStack.isNotEmpty()) {
-                            val next = redoStack.removeAt(redoStack.lastIndex)
-                            undoStack.add(project)
-                            onProjectChanged(next)
-                        }
-                    },
-                    enabled = redoStack.isNotEmpty(),
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Redo,
-                        contentDescription = "Redo",
-                        tint = if (redoStack.isNotEmpty()) KlipsupColors.TextPrimary else KlipsupColors.TextMuted,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
+                ToolChipButton("Agent", Icons.Default.AutoAwesome, onOpenAgent, Modifier.weight(1f))
+                ToolChipButton("Code", Icons.Default.Code, onOpenCode, Modifier.weight(1f))
+                ToolChipButton("Browser", Icons.Default.Language, onOpenBrowser, Modifier.weight(1f))
+                ToolChipButton("Terminal", Icons.Default.Terminal, onOpenTerminal, Modifier.weight(1f))
             }
 
-            Surface(
-                color = KlipsupColors.BgObsidian,
-                shape = RoundedCornerShape(7.dp),
-                border = BorderStroke(1.dp, KlipsupColors.BorderSubtle),
-                modifier = Modifier.clickable {
-                    stageController.snapFrame { dataUrl ->
-                        val msg = if (dataUrl.startsWith("data:image")) "Snapped frame @ ${formatTime(currentTimeSec)}" else "Stage ready"
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            // 3. Real Multi-Layer Preview Stage
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.50f)
+            ) {
+                StageView(
+                    controller = stageController,
+                    aspectRatio = project.settings.aspectRatio,
+                    sceneCode = project.sceneCode,
+                    activeMediaClip = activeMediaClip,
+                    activeOverlayClip = activeOverlayClip,
+                    activeCaption = activeCaption,
+                    currentTimeSec = currentTimeSec
+                )
+            }
+
+            // 4. KwaiCut Transport Row (Timecode | < ▶ > | Undo Redo)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0E0F12))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${formatMmSs(currentTimeSec)} / ${formatMmSs(project.durationSec)}",
+                    color = KlipsupColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    IconButton(
+                        onClick = {
+                            isPlaying = false
+                            currentTimeSec = (currentTimeSec - 0.5f).coerceAtLeast(0f)
+                        },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(Icons.Default.ChevronLeft, contentDescription = "Back", tint = Color.White)
+                    }
+                    IconButton(
+                        onClick = { isPlaying = !isPlaying },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "Play/Pause",
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            isPlaying = false
+                            currentTimeSec = (currentTimeSec + 0.5f).coerceAtMost(project.durationSec)
+                        },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(Icons.Default.ChevronRight, contentDescription = "Forward", tint = Color.White)
                     }
                 }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.CameraAlt, contentDescription = "Snap", tint = KlipsupColors.TextPrimary, modifier = Modifier.size(13.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Snap", color = KlipsupColors.TextPrimary, fontSize = 10.sp)
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            if (undoStack.isNotEmpty()) {
+                                val prev = undoStack.removeAt(undoStack.lastIndex)
+                                redoStack.add(project)
+                                onProjectChanged(prev)
+                            }
+                        },
+                        enabled = undoStack.isNotEmpty(),
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Undo,
+                            contentDescription = "Undo",
+                            tint = if (undoStack.isNotEmpty()) Color.White else KlipsupColors.TextMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            if (redoStack.isNotEmpty()) {
+                                val next = redoStack.removeAt(redoStack.lastIndex)
+                                undoStack.add(project)
+                                onProjectChanged(next)
+                            }
+                        },
+                        enabled = redoStack.isNotEmpty(),
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Redo,
+                            contentDescription = "Redo",
+                            tint = if (redoStack.isNotEmpty()) Color.White else KlipsupColors.TextMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
+
+            // 5. True CapCut / KwaiCut Fixed-Center-Playhead Sliding Timeline
+            CapcutTimeline(
+                clips = project.clips,
+                durationSec = project.durationSec,
+                currentTimeSec = currentTimeSec,
+                isPlaying = isPlaying,
+                isMuted = isMuted,
+                selectedClipId = selectedClipId,
+                onToggleMute = { isMuted = !isMuted },
+                onUserScrollSeek = { sec ->
+                    isPlaying = false
+                    currentTimeSec = sec
+                },
+                onSelectClip = { selectedClipId = it },
+                onAddMainMedia = { mainMediaPicker.launch(arrayOf("image/*", "video/*")) },
+                onAddAudio = { audioPicker.launch(arrayOf("audio/*")) },
+                onAddSubtitle = { addSubtitleAtPlayhead() },
+                modifier = Modifier.weight(0.38f)
+            )
+
+            // 6. Clean Borderless Bottom NLE Toolbar
+            BottomNleToolbar(
+                hasSelection = selectedClipId != null,
+                onToolAction = { handleTool(it) }
+            )
         }
 
-        // 5. Interactive Draggable Multi-Track Timeline (Unlimited Dynamic Layers)
-        MultiTrackTimeline(
-            tracks = project.tracks,
-            clips = project.clips,
-            durationSec = project.durationSec,
-            currentTimeSec = currentTimeSec,
-            selectedClipId = selectedClipId,
-            onSeek = {
-                isPlaying = false
-                currentTimeSec = it
-            },
-            onSelectClip = { selectedClipId = it },
-            onAddLayerClick = { showAddLayerDialog = true },
-            modifier = Modifier.weight(0.38f)
-        )
-
-        // 6. Scrollable Manual NLE Editing Toolbar
-        ManualToolsBar(
-            hasSelection = selectedClipId != null,
-            onToolAction = { handleManualTool(it) }
-        )
-    }
-
-    if (showAddLayerDialog) {
-        AddLayerDialog(
-            onAddLayer = { type ->
-                val count = project.tracks.count { it.type == type } + 1
-                val newTrack = TimelineTrack(name = "${type.label} $count", type = type)
-                commitEdit(project.copy(tracks = project.tracks + newTrack))
-            },
-            onDismiss = { showAddLayerDialog = false }
-        )
-    }
-
-    if (showQualitySheet) {
-        QualitySettingsSheet(
-            settings = project.settings,
-            onUpdate = { newSettings -> commitEdit(project.copy(settings = newSettings)) },
-            onDismiss = { showQualitySheet = false }
-        )
+        // Top-Down KwaiCut Quality & Export Dropdown Overlay
+        AnimatedVisibility(
+            visible = showQualityPanel,
+            enter = expandVertically(),
+            exit = shrinkVertically(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 52.dp)
+        ) {
+            ExportQualityPanel(
+                settings = project.settings,
+                durationSec = project.durationSec,
+                onUpdate = { newSettings -> commitEdit(project.copy(settings = newSettings)) }
+            )
+        }
     }
 }
 
 @Composable
-private fun WorkspaceLaunchButton(
+private fun ToolChipButton(
     label: String,
     icon: ImageVector,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = KlipsupColors.SurfaceCard,
+        color = Color(0xFF171920),
         shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, KlipsupColors.BorderSubtle),
+        border = BorderStroke(0.5.dp, KlipsupColors.BorderSubtle),
         modifier = modifier.clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(vertical = 7.dp),
+            modifier = Modifier.padding(vertical = 6.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, contentDescription = label, tint = KlipsupColors.AccentCyan, modifier = Modifier.size(14.dp))
+            Icon(icon, contentDescription = label, tint = KlipsupColors.AccentCyan, modifier = Modifier.size(13.dp))
             Spacer(modifier = Modifier.width(4.dp))
             Text(label, color = KlipsupColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
 
-private fun formatTime(sec: Float): String {
-    val total = sec.coerceAtLeast(0f)
-    val mins = (total / 60).toInt()
-    val secs = (total % 60).toInt()
-    val cs = ((total % 1f) * 100).toInt()
-    return String.format("%02d:%02d.%02d", mins, secs, cs)
+private fun formatMmSs(sec: Float): String {
+    val s = sec.coerceAtLeast(0f).toInt()
+    return String.format("%02d:%02d", s / 60, s % 60)
 }

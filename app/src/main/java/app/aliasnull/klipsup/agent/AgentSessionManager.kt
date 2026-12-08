@@ -56,14 +56,7 @@ object AgentSessionManager {
     private val client = KlipsupAgentClient()
     private var activeJob: Job? = null
 
-    private val _messages = MutableStateFlow<List<AgentChatEntry>>(
-        listOf(
-            AgentChatEntry(
-                role = "assistant",
-                text = "KLIPSUP Agent ready. I can code WebGL2 scenes, set aspect ratio/FPS, add layers & captions, edit the timeline, and run shell commands — even while the app runs in the background."
-            )
-        )
-    )
+    private val _messages = MutableStateFlow<List<AgentChatEntry>>(emptyList())
     val messages: StateFlow<List<AgentChatEntry>> = _messages.asStateFlow()
 
     private val _isRunning = MutableStateFlow(false)
@@ -91,9 +84,7 @@ object AgentSessionManager {
     }
 
     fun clearHistory() {
-        _messages.value = listOf(
-            AgentChatEntry(role = "assistant", text = "Session cleared. Ready for your next video task.")
-        )
+        _messages.value = emptyList()
     }
 
     fun cancelRun(context: Context) {
